@@ -1062,6 +1062,51 @@ describe('extractEmailBody — plain text — keep / guard', () => {
         expect(ex(text)).toBe(text)
     })
 
+    // What Apple Mail really puts in the text part: the whole forward is quoted, divider included. The ">"
+    // run used to win over the divider, leaving nothing.
+    it('keeps an Apple Mail forward whole when the divider itself is ">"-quoted', () => {
+        const text = t(
+            'Can you pay this one?',
+            '',
+            '> Begin forwarded message:',
+            '>',
+            '> From: Alice <alice@example.com>',
+            '> Subject: Invoice 42',
+            '>',
+            '> Please find the invoice below.',
+        )
+        expect(ex(text)).toBe(text)
+    })
+
+    // The dividers other languages use. The localized header below ("Von:", "De :") is a cut signal, so an
+    // unrecognized divider costs the whole forwarded message.
+    it.each([
+        ['German Thunderbird', '-------- Weitergeleitete Nachricht --------', 'Von: Alice <alice@example.com>'],
+        ['French Thunderbird', '-------- Message transféré --------', 'De : Alice <alice@example.com>'],
+        ['Spanish Thunderbird', '-------- Mensaje reenviado --------', 'De: Alice <alice@example.com>'],
+        ['Brazilian Thunderbird', '-------- Mensagem encaminhada --------', 'De: Alice <alice@example.com>'],
+        ['German Apple Mail', '> Anfang der weitergeleiteten Nachricht:', '> Von: Alice <alice@example.com>'],
+        ['French Apple Mail', '> Début du message réexpédié :', '> De: Alice <alice@example.com>'],
+        ['Italian Apple Mail', '> Inizio messaggio inoltrato:', '> Da: Alice <alice@example.com>'],
+    ])('keeps a forward whole: %s', (_client, divider, from) => {
+        const quote = divider.startsWith('>') ? '> ' : ''
+        const text = t('Hello', '', divider, from, quote + 'Q3', quote + 'The forwarded body.')
+        expect(ex(text)).toBe(text)
+    })
+
+    // GUARD: a reply to a message that was itself a forward is still a reply — the attribution comes first.
+    it('still cuts a reply whose quoted history contains a forward', () => {
+        const text = t(
+            'Paid, thanks.',
+            '',
+            'On Mon, Jun 1, 2026 at 9:00 AM Bob <bob@example.com> wrote:',
+            '> Begin forwarded message:',
+            '>',
+            '> From: Alice <alice@example.com>',
+        )
+        expect(ex(text)).toBe('Paid, thanks.')
+    })
+
     // GUARD: "begin forwarded message" only fires as its OWN line — a prose mention must not keep-whole/misfire.
     it('does not treat a prose mention of "forwarded message" as a forward divider', () => {
         const text = t(
@@ -1631,6 +1676,42 @@ describe('extractEmailBody — HTML — quote markers', () => {
             '<div>Subject: Quarterly report</div>' +
             '<div>Here is the quarterly report body.</div>'
         expect(exHtml(html)).toBe(html)
+    })
+
+    // The two forwards above have a bare divider. Real clients wrap it: Gmail in a gmail_quote div, Apple
+    // Mail in a blockquote. The wrapper is a quote marker, so it used to cut the forward it contains.
+    it('keeps a Gmail forward whole when the divider sits inside its gmail_quote wrapper', () => {
+        const html =
+            '<div dir="ltr">Can you pay this one?<br><br><div class="gmail_quote gmail_quote_container">' +
+            '<div dir="ltr" class="gmail_attr">---------- Forwarded message ---------<br>' +
+            'From: <strong class="gmail_sendername" dir="auto">Alice</strong> <span dir="auto">&lt;alice@example.com&gt;</span><br>' +
+            'Subject: Invoice 42<br></div><br><div>Please find the invoice below.</div></div></div>'
+        expect(exHtml(html)).toBe(html)
+    })
+
+    it('keeps an Apple Mail forward whole when the divider sits inside its blockquote', () => {
+        const html =
+            '<div>Can you pay this one?</div><div><br><blockquote type="cite"><div>Begin forwarded message:</div>' +
+            '<br class="Apple-interchange-newline"><div><span><b>From: </b></span><span>Alice &lt;alice@example.com&gt;</span></div>' +
+            '<br><div>Please find the invoice below.</div></blockquote></div>'
+        expect(exHtml(html)).toBe(html)
+    })
+
+    it('keeps a French Apple Mail forward whole in HTML (&nbsp; before the colon)', () => {
+        const html =
+            '<div>Bonjour</div><blockquote type="cite"><div>Début du message réexpédié&nbsp;:</div>' +
+            '<div><b>De: </b>Alice &lt;alice@example.com&gt;</div><div>La facture est ci-dessous.</div></blockquote>'
+        expect(exHtml(html)).toBe(html)
+    })
+
+    // GUARD: the attribution between the wrapper and the divider marks this as a reply.
+    it('still cuts a Gmail reply whose quoted history contains a forward', () => {
+        const html =
+            '<div dir="ltr">Paid, thanks.</div><div class="gmail_quote">' +
+            '<div dir="ltr" class="gmail_attr">On Mon, Jun 1, 2026 at 9:00 AM Bob &lt;bob@example.com&gt; wrote:<br></div>' +
+            '<blockquote class="gmail_quote"><div class="gmail_quote"><div class="gmail_attr">---------- Forwarded message ---------<br>' +
+            'From: Alice &lt;alice@example.com&gt;<br></div>Please find the invoice below.</div></blockquote></div>'
+        expect(exHtml(html)).toBe('<div dir="ltr">Paid, thanks.</div>')
     })
 
     // i18n ports — HTML siblings of text Signals 5/6/7. The HTML markers never had these, so
