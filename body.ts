@@ -196,9 +196,63 @@ const SIG_VISIBLE_CHARS = 400
 // corpus case; kept at HTML_MARKER_SPAN's neighbourhood since it is the same kind of scan.
 const MORE_QUOTE_SPAN = 200
 
-// Forwards 
-// Detects ---------- Forwarded message ---------- or begin forwarded message:
-const RE_FWD_LINE = /^(?:-+\s*forwarded message\s*-+|begin forwarded message:?)\s*$/i
+// Forwards
+// The two shapes a forward divider takes, each in the wording the client uses for its own language.
+// Without these, the header block below a German or French divider ("Von:", "De :") reads as quoted
+// history and the forwarded message is cut away.
+// "---------- Forwarded message ----------" — Gmail (always English), Thunderbird, HubSpot.
+const FWD_DASHED = [
+    'forwarded message',
+    'message transféré',
+    'weitergeleitete nachricht',
+    'mensaje reenviado',
+    'messaggio inoltrato',
+    'mensagem (?:re)?encaminhada',
+    'doorgestuurd bericht',
+    'videresendt (?:meddelelse|melding)',
+    'vidarebefordrat meddelande',
+    'wiadomość przesłana dalej',
+    'mesaj redirecționat',
+    'přeposlaná zpráva',
+    'továbbított üzenet',
+    'preposlaná správa --- forwarded message',
+    'proslijeđena poruka',
+    'välitetty viesti / fwd\\.msg',
+    'edelleenlähetetty viesti',
+    'İletilen İleti',
+    'メッセージを転送',
+    'перенаправленное сообщение',
+    'переслане повідомлення',
+].join('|')
+// "Begin forwarded message:" — Apple Mail, which translates it and leaves out the dashes.
+const FWD_LEAD_IN = [
+    'begin forwarded message',
+    'début du message réexpédié',
+    'anfang der weitergeleiteten nachricht',
+    'inicio del mensaje reenviado',
+    'inizio messaggio inoltrato',
+    'início da mensagem (?:re)?encaminhada',
+    'begin doorgestuurd bericht',
+    'start på videresendt besked',
+    'videresendt melding',
+    'vidarebefordrat mejl',
+    'początek przekazywanej wiadomości',
+    'începe mesajul redirecționat',
+    'začátek přeposílané zprávy',
+    'továbbított levél kezdete',
+    'začiatok preposlanej správy',
+    'započni proslijeđenu poruku',
+    'välitetty viesti alkaa',
+    'İleti başlangıcı',
+    'начало переадресованного сообщения',
+    'початок листа, що пересилається',
+].join('|')
+// One leading ">" is allowed because Apple Mail quotes the whole forward, divider included. That
+// cannot reach into quoted history: the cutter stops at the first quoted line, so a "> divider" is
+// only ever tested when it IS the first one.
+const RE_FWD_LINE = new RegExp(String.raw`^(?:>\s*)?(?:-+\s*(?:${FWD_DASHED})\s*-+|(?:${FWD_LEAD_IN})\s*:?)\s*$`, 'i')
+// HTML has no lines to anchor to, so the lead-in needs its colon (after a &nbsp; in French).
+const RE_FWD_HTML = new RegExp(String.raw`-+\s*(?:${FWD_DASHED})\s*-+|(?:${FWD_LEAD_IN})(?:\s|&nbsp;)*:`, 'i')
 
 // DSNs
 // Machine-generated technical headers (most reliable). 
@@ -460,9 +514,12 @@ export const extractFromHtml = (html: string): string => {
         if (pos !== -1 && pos < cutAt) cutAt = pos
     }
 
-    // Forwarded-message divider before the cut (keep whole).
-    const fwd = html.search(/-+\s*forwarded message\s*-+|begin forwarded message:/i)
-    if (fwd !== -1 && fwd < cutAt) {
+    // Forwarded-message divider before the cut (keep whole). Gmail and Apple Mail put the divider
+    // INSIDE their quote wrapper (gmail_quote, blockquote), so the wrapper's marker comes first. It is
+    // still a forward if nothing visible sits between the two. A reply that quotes a forward has its
+    // attribution or header there, and is cut as usual.
+    const fwd = html.search(RE_FWD_HTML)
+    if (fwd !== -1 && (fwd < cutAt || visibleText(html.slice(cutAt, fwd)) === '')) {
         return cleanHTML(html).trim()
     }
 
