@@ -962,6 +962,48 @@ describe('attachment — xlsx handler', () => {
         expect(r).toMatchObject({ status: 'extracted', extraction: '=== Scoped ===\n1', truncated: false })
     })
 
+    describe('ISO 8601 worksheet cells (t="d")', () => {
+        // ExcelJS writes serial numbers for dates. Replace just the cell XML to exercise
+        // the alternate representation used by e.g. openpyxl Workbook(iso_dates=True).
+        const read = async (values: string[], date1904 = false, maxOutputChars?: number) => {
+            const workbook = new ExcelJS.Workbook()
+            workbook.properties.date1904 = date1904
+            const sheet = workbook.addWorksheet('Ledger')
+            sheet.getCell('A1').value = new Date(Date.UTC(2026, 0, 1))
+            sheet.getCell('A1').numFmt = 'yyyy-mm-dd'
+            sheet.getCell('A2').value = 2026
+            const zip = await JSZip.loadAsync(await workbook.xlsx.writeBuffer())
+            const name = 'xl/worksheets/sheet1.xml'
+            const xml = await zip.file(name)!.async('string')
+            const cells = values.map((value, i) =>
+                `<c r="${String.fromCharCode(65 + i)}1" t="d"${i === 0 ? ' s="1"' : ''}><v>${value}</v></c>`
+            )
+            zip.file(name, xml.replace(/<c r="A1"[^>]*>.*?<\/c>/, cells.join('')))
+            return extractAttachment({
+                content: await zip.generateAsync({ type: 'nodebuffer' }),
+                contentType: XLSX_TYPE,
+            }, { maxOutputChars })
+        }
+
+        it.each([false, true])('keeps styled and unstyled dates independent of date1904=%s', async (mac) => {
+            const values = ['2026-01-01', '2026-12-31', '12:34:56.123', '2026-01-01T00:15:00.456+05:30']
+            expect(await read(values, mac)).toMatchObject({
+                status: 'extracted', truncated: false, extraction: `=== Ledger ===\n${values.join('\t')}\n2026`,
+            })
+        })
+
+        it('reassembles XML text events without interpreting a timezone', async () => {
+            const result = await read(['2024-02-&#50;9T23:<![CDATA[59:59.999]]>Z'])
+            expect(result.extraction).toBe('=== Ledger ===\n2024-02-29T23:59:59.999Z\n2026')
+        })
+
+        it('applies the output cap to the preserved date text', async () => {
+            const result = await read(['2026-01-01', '2026-02-02'], false, 25)
+            expect(result).toMatchObject({ status: 'extracted', truncated: true })
+            expect(result.extraction?.startsWith('=== Ledger ===\n2026-01-01')).toBe(true)
+        })
+    })
+
     it('concatenates visible inline rich-text runs without phonetic guides', async () => {
         const workbook = new ExcelJS.Workbook()
         workbook.addWorksheet('Rich').getCell('A1').value = 'placeholder'

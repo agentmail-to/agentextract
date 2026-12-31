@@ -164,6 +164,10 @@ guards reduce blast radius; they are **not** a sandbox.
   returns `failed` rather than a partial workbook reported as `extracted` — silent partial output is
   the one outcome worth failing over, since a caller can retry a failure but cannot tell a truncated
   document from a complete one.
+- **`.xlsx` dates** — cells explicitly stored as ISO 8601 text (`t="d"`) keep their date, time,
+  fractional seconds and any supplied offset. The extractor does not convert these values to the
+  host timezone or apply the workbook’s numeric date system. Numeric serial dates keep their
+  existing rendering.
 - **`.xlsx` sheet identity** — which sheets exist, in what order, and under what names comes from
   `xl/workbook.xml` and its relationships, not from the archive's layout. Sheets are emitted in tab
   order (which a dragged tab changes without moving any `sheetN.xml`), named as the workbook names
