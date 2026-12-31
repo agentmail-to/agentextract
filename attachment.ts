@@ -503,7 +503,7 @@ interface ExcelJsInternalReader {
 // namespace-aware companion below.
 interface ExcelXmlScan {
     booleanCells: Set<string>
-    inlineCells?: Map<string, string>
+    literalCells?: Map<string, string>
     emptySharedCells?: Map<number, Set<number>>
     write: (chunk: string) => void
     complete: (allowRootless?: boolean) => boolean
@@ -765,21 +765,20 @@ const xlsxHandler: Handler = {
         const createWorksheetScan = (): ExcelXmlScan => {
             const base = createXmlScan()
             const booleanCells = new Set<string>()
-            const inlineCells = new Map<string, string>()
+            const literalCells = new Map<string, string>()
             const emptySharedCells = new Map<number, Set<number>>()
             let emptySharedCount = 0
             // Keep only enough scan-order metadata to produce the capped output. The extra 1,024
             // cells in booleanCellLimit cover sparse/empty inline strings without making this map
             // grow with worksheet size.
-            const inlineTextLimit = booleanCellLimit
-            let inlineChars = 0
+            const literalTextLimit = booleanCellLimit
+            let literalChars = 0
             const open: { uri: string; local: string }[] = []
             let cell:
                 | {
                       depth: number
                       address: string
-                      inline: boolean
-                      shared: boolean
+                      type?: string
                       text: string
                       textDepth?: number
                       sharedIndexState: 'leading' | 'sign' | 'digits' | 'done' | 'invalid' | 'overflow'
@@ -812,8 +811,7 @@ const xlsxHandler: Handler = {
                     cell = {
                         depth: open.length,
                         address,
-                        inline: type === 'inlineStr',
-                        shared: type === 's',
+                        type,
                         text: '',
                         sharedIndexState: 'leading',
                         sharedIndexValue: 0,
@@ -822,12 +820,16 @@ const xlsxHandler: Handler = {
                     if (type === 'b' && address !== '' && booleanCells.size < booleanCellLimit) {
                         booleanCells.add(address)
                     }
-                } else if (cell?.shared && SPREADSHEETML_NS.has(tag.uri) && tag.local === 'v') {
+                } else if (
+                    (cell?.type === 's' || cell?.type === 'd') &&
+                    SPREADSHEETML_NS.has(tag.uri) &&
+                    tag.local === 'v'
+                ) {
                     const cellElement = open[cell.depth - 1]
                     if (open.length === cell.depth + 1 && isSpreadsheet(cellElement, 'c')) {
                         cell.valueDepth = open.length
                     }
-                } else if (cell?.inline && SPREADSHEETML_NS.has(tag.uri) && tag.local === 't') {
+                } else if (cell?.type === 'inlineStr' && SPREADSHEETML_NS.has(tag.uri) && tag.local === 't') {
                     const cellElement = open[cell.depth - 1]
                     const direct =
                         open.length === cell.depth + 2 &&
@@ -841,13 +843,15 @@ const xlsxHandler: Handler = {
                     if (direct || rich) cell.textDepth = open.length
                 }
             })
-            const appendInline = (text: string): void => {
-                if (!cell?.inline || cell.textDepth !== open.length) return
-                const room = inlineTextLimit - inlineChars - cell.text.length
+            const appendLiteral = (text: string): void => {
+                // ExcelJS parses t="d" as a number (the leading year), then may apply
+                // a serial-date conversion. Keep the ISO literal, including any offset.
+                if (!cell || (cell.type === 'd' ? cell.valueDepth : cell.textDepth) !== open.length) return
+                const room = literalTextLimit - literalChars - cell.text.length
                 if (room > 0) cell.text += text.slice(0, room)
             }
             const appendSharedIndex = (text: string): void => {
-                if (!cell?.shared || cell.valueDepth !== open.length) return
+                if (cell?.type !== 's' || cell.valueDepth !== open.length) return
                 for (const char of text) {
                     if (
                         cell.sharedIndexState === 'done' ||
@@ -890,11 +894,11 @@ const xlsxHandler: Handler = {
                 }
             }
             inline.on('text', (text) => {
-                appendInline(text)
+                appendLiteral(text)
                 appendSharedIndex(text)
             })
             inline.on('cdata', (text) => {
-                appendInline(text)
+                appendLiteral(text)
                 appendSharedIndex(text)
             })
             inline.on('closetag', (tag) => {
@@ -918,15 +922,15 @@ const xlsxHandler: Handler = {
                     tag.local === 'c'
                 ) {
                     if (
-                        cell.inline &&
+                        (cell.type === 'inlineStr' || cell.type === 'd') &&
                         cell.address !== '' &&
-                        inlineCells.size < inlineTextLimit &&
-                        inlineChars < inlineTextLimit
+                        literalCells.size < literalTextLimit &&
+                        literalChars < literalTextLimit
                     ) {
-                        inlineCells.set(cell.address, cell.text)
-                        inlineChars += cell.text.length
+                        literalCells.set(cell.address, cell.text)
+                        literalChars += cell.text.length
                     }
-                    if (cell.shared) {
+                    if (cell.type === 's') {
                         const hasIndex = cell.sharedIndexState === 'digits' || cell.sharedIndexState === 'done'
                         const index = cell.sharedIndexSign * cell.sharedIndexValue
                         const sharedStrings = internal.sharedStrings ?? []
@@ -938,7 +942,7 @@ const xlsxHandler: Handler = {
                         }
                         if (hasIndex && sharedStrings[index] == null) {
                             const position = excelCellPosition(cell.address)
-                            if (position && emptySharedCount < inlineTextLimit) {
+                            if (position && emptySharedCount < literalTextLimit) {
                                 const columns = emptySharedCells.get(position.row) ?? new Set<number>()
                                 if (!columns.has(position.column)) emptySharedCount++
                                 columns.add(position.column)
@@ -952,7 +956,7 @@ const xlsxHandler: Handler = {
             })
             return {
                 booleanCells,
-                inlineCells,
+                literalCells,
                 emptySharedCells,
                 write: (chunk) => {
                     base.write(chunk)
@@ -1014,12 +1018,12 @@ const xlsxHandler: Handler = {
                     const seenColumns = new Set<number>()
                     // cell.text = the shown value (formula result, formatted date), not the raw formula.
                     row.eachCell({ includeEmpty: false }, (cell) => {
-                        const inline = worksheetScan?.inlineCells?.get(cell.address)
-                        if (inline !== undefined) worksheetScan?.inlineCells?.delete(cell.address)
+                        const literal = worksheetScan?.literalCells?.get(cell.address)
+                        if (literal !== undefined) worksheetScan?.literalCells?.delete(cell.address)
                         const position = excelCellPosition(cell.address)
                         const column = position?.column ?? cells.length + 1
                         seenColumns.add(column)
-                        cells.push({ column, text: inline ?? excelFormulaText(cell, booleanCells) })
+                        cells.push({ column, text: literal ?? excelFormulaText(cell, booleanCells) })
                     })
                     const rowNumber = row.number
                     const emptyShared = rowNumber === undefined ? undefined : worksheetScan?.emptySharedCells?.get(rowNumber)
@@ -1054,7 +1058,7 @@ const xlsxHandler: Handler = {
                 if (truncated) break
             }
             worksheetScan?.booleanCells.clear()
-            worksheetScan?.inlineCells?.clear()
+            worksheetScan?.literalCells?.clear()
             worksheetScan?.emptySharedCells?.clear()
             // Positional, and sound because the rebuild laid out exactly `resolved` and nothing else
             // this reader dispatches as a worksheet, in this order. Reading worksheet.name instead is
